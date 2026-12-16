@@ -1,4 +1,4 @@
-name: Build PS4 PKG
+name: Build PS4Droid PKG
 
 on:
   workflow_dispatch:
@@ -25,11 +25,6 @@ jobs:
             curl -fsSL "$U" -o libssl1.1.deb && break
           done
           sudo dpkg -i libssl1.1.deb
-      - name: Host test (app logic + drawing, no PS4 needed)
-        run: |
-          g++ -O1 -std=c++17 -Wno-misleading-indentation '-DRV_CLIENT_ID=""' src/host.cpp -o host
-          mkdir -p fx out && printf '' > fx/index.txt
-          ./host fx out "D X shot:a O D D X shot:b O S X X X shot:c R1 O"
       - name: Download OpenOrbis toolchain
         env:
           GH_TOKEN: ${{ github.token }}
@@ -46,11 +41,9 @@ jobs:
           LX=$(find /tmp/oo -name link.x | head -1)
           echo "OO_PS4_TOOLCHAIN=$(dirname "$LX")" >> "$GITHUB_ENV"
           chmod -R +x "$(dirname "$LX")/bin" || true
-      - name: Build PKG (Piglet GPU, privileged eboot)
-        env:
-          GH_CLIENT_ID: ${{ vars.GH_CLIENT_ID }}
+      - name: Build PS4Droid PKG
         run: |
-          S="$OO_PS4_TOOLCHAIN/samples"; BUILD=${{ github.run_number }}; VER=$(printf "01.%02d" $((BUILD % 100))); N=repoview
+          S="$OO_PS4_TOOLCHAIN/samples"; BUILD=${{ github.run_number }}; VER=$(printf "01.%02d" $((BUILD % 100))); N=ps4droid
           if [ ! -d "$S/piglet" ]; then
             git clone -q --depth 1 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain /tmp/oo-src
             cp -r /tmp/oo-src/samples/piglet "$S/piglet"
@@ -58,24 +51,21 @@ jobs:
           rm -rf "$S/$N"; cp -r "$S/piglet" "$S/$N"
           rm -rf "$S/$N/piglet" "$S/$N/assets"; mkdir -p "$S/$N/$N"
           cp src/*.h "$S/$N/$N/"; cp src/main_ps4.cpp "$S/$N/$N/main.cpp"
-          printf '#define RV_CLIENT_ID "%s"\n' "${GH_CLIENT_ID:-Ov23liq3HAtGto4oGuYE}" > "$S/$N/$N/rvconfig.h"
-          printf '#define RV_BUILD %s\n' "${{ github.run_number }}" >> "$S/$N/$N/rvconfig.h"
-          sed -i 's/^#ifndef RV_CLIENT_ID/#if __has_include("rvconfig.h")\n#include "rvconfig.h"\n#endif\n#ifndef RV_CLIENT_ID/' "$S/$N/$N/app.h"
           ( cd "$S/$N"
-            sed -i "s/^LIBS .*/LIBS        := -lc -lkernel -lc++ -lSceShellCoreUtil -lSceSysmodule -lSceSystemService -lScePigletv2VSH -lScePrecompiledShaders -lSceRtc -lSceUserService -lScePad -lSceNet -lSceSsl -lSceHttp/" Makefile
+            sed -i "s/^LIBS .*/LIBS        := -lc -lkernel -lc++ -lSceShellCoreUtil -lSceSysmodule -lSceSystemService -lScePigletv2VSH -lScePrecompiledShaders -lSceRtc -lSceUserService -lScePad/" Makefile
             sed -i "s/^EXTRAFLAGS .*/EXTRAFLAGS  := -fexceptions -fcxx-exceptions -O2 -std=gnu++17/" Makefile
-            sed -i "s/^VERSION .*/VERSION     := $VER/; s/^TITLE .*/TITLE       := RepoView/; s/^TITLE_ID .*/TITLE_ID    := RPVW00001/; s/^CONTENT_ID .*/CONTENT_ID  := IV0000-RPVW00001_00-REPOVIEWPS400000/" Makefile
+            sed -i "s/^VERSION .*/VERSION     := $VER/; s/^TITLE .*/TITLE       := PS4Droid/; s/^TITLE_ID .*/TITLE_ID    := DRID00001/; s/^CONTENT_ID .*/CONTENT_ID  := IV0000-DRID00001_00-PS4DROIDEMU00000/" Makefile
             cp "$GITHUB_WORKSPACE/sce_sys/icon0.png" sce_sys/icon0.png
             make
-            cp ./*.pkg "$GITHUB_WORKSPACE/RepoView.pkg" )
+            cp ./*.pkg "$GITHUB_WORKSPACE/PS4Droid.pkg" )
           ls -la "$GITHUB_WORKSPACE"/*.pkg
       - uses: actions/upload-artifact@v4
         with:
-          name: RepoView-pkg
-          path: RepoView.pkg
+          name: PS4Droid-pkg
+          path: PS4Droid.pkg
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: RepoView build ${{ github.run_number }}
+          name: PS4Droid build ${{ github.run_number }}
           body: ${{ github.event.head_commit.message }}
-          files: RepoView.pkg
+          files: PS4Droid.pkg
