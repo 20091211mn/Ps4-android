@@ -1,0 +1,81 @@
+name: Build PS4 PKG
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  pkg:
+    runs-on: ubuntu-22.04
+    env:
+      CLR_OPENSSL_VERSION_OVERRIDE: '1.1'
+      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: sudo apt-get update -y && sudo apt-get install -y clang lld jq
+      - name: Install libssl1.1 (needed by PkgTool)
+        run: |
+          cd /tmp
+          for U in http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2_amd64.deb; do
+            curl -fsSL "$U" -o libssl1.1.deb && break
+          done
+          sudo dpkg -i libssl1.1.deb
+      - name: Host test (app logic + drawing, no PS4 needed)
+        run: |
+          g++ -O1 -std=c++17 -Wno-misleading-indentation '-DRV_CLIENT_ID=""' src/host.cpp -o host
+          mkdir -p fx out && printf '' > fx/index.txt
+          ./host fx out "D X shot:a O D D X shot:b O S X X X shot:c R1 O"
+      - name: Download OpenOrbis toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          URL=""
+          for i in 1 2 3 4 5; do
+            URL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest | jq -r '[(.assets // [])[] | select(.name|test("linux|toolchain";"i"))][0].browser_download_url // empty')
+            [ -n "$URL" ] && break
+            sleep 8
+          done
+          [ -n "$URL" ] || { echo "no toolchain"; exit 1; }
+          mkdir -p /tmp/oo && curl -sL "$URL" -o /tmp/oo/tc.pkg
+          cd /tmp/oo && (tar -xf tc.pkg 2>/dev/null || unzip -q tc.pkg)
+          LX=$(find /tmp/oo -name link.x | head -1)
+          echo "OO_PS4_TOOLCHAIN=$(dirname "$LX")" >> "$GITHUB_ENV"
+          chmod -R +x "$(dirname "$LX")/bin" || true
+      - name: Build PKG (Piglet GPU, privileged eboot)
+        env:
+          GH_CLIENT_ID: ${{ vars.GH_CLIENT_ID }}
+        run: |
+          S="$OO_PS4_TOOLCHAIN/samples"; BUILD=${{ github.run_number }}; VER=$(printf "01.%02d" $((BUILD % 100))); N=repoview
+          if [ ! -d "$S/piglet" ]; then
+            git clone -q --depth 1 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain /tmp/oo-src
+            cp -r /tmp/oo-src/samples/piglet "$S/piglet"
+          fi
+          rm -rf "$S/$N"; cp -r "$S/piglet" "$S/$N"
+          rm -rf "$S/$N/piglet" "$S/$N/assets"; mkdir -p "$S/$N/$N"
+          cp src/*.h "$S/$N/$N/"; cp src/main_ps4.cpp "$S/$N/$N/main.cpp"
+          printf '#define RV_CLIENT_ID "%s"\n' "${GH_CLIENT_ID:-Ov23liq3HAtGto4oGuYE}" > "$S/$N/$N/rvconfig.h"
+          printf '#define RV_BUILD %s\n' "${{ github.run_number }}" >> "$S/$N/$N/rvconfig.h"
+          sed -i 's/^#ifndef RV_CLIENT_ID/#if __has_include("rvconfig.h")\n#include "rvconfig.h"\n#endif\n#ifndef RV_CLIENT_ID/' "$S/$N/$N/app.h"
+          ( cd "$S/$N"
+            sed -i "s/^LIBS .*/LIBS        := -lc -lkernel -lc++ -lSceShellCoreUtil -lSceSysmodule -lSceSystemService -lScePigletv2VSH -lScePrecompiledShaders -lSceRtc -lSceUserService -lScePad -lSceNet -lSceSsl -lSceHttp/" Makefile
+            sed -i "s/^EXTRAFLAGS .*/EXTRAFLAGS  := -fexceptions -fcxx-exceptions -O2 -std=gnu++17/" Makefile
+            sed -i "s/^VERSION .*/VERSION     := $VER/; s/^TITLE .*/TITLE       := RepoView/; s/^TITLE_ID .*/TITLE_ID    := RPVW00001/; s/^CONTENT_ID .*/CONTENT_ID  := IV0000-RPVW00001_00-REPOVIEWPS400000/" Makefile
+            cp "$GITHUB_WORKSPACE/sce_sys/icon0.png" sce_sys/icon0.png
+            make
+            cp ./*.pkg "$GITHUB_WORKSPACE/RepoView.pkg" )
+          ls -la "$GITHUB_WORKSPACE"/*.pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RepoView-pkg
+          path: RepoView.pkg
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: RepoView build ${{ github.run_number }}
+          body: ${{ github.event.head_commit.message }}
+          files: RepoView.pkg
