@@ -25,21 +25,28 @@ jobs:
             curl -fsSL "$U" -o libssl1.1.deb && break
           done
           sudo dpkg -i libssl1.1.deb
-      - name: Fetch PS4 Linux Kernel, Initramfs & Loader
+      - name: Auto-Fetch Kernel, Initramfs & Payload inside CI
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p assets
           RELS=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=10")
-          BZ_URL=$(echo "$RELS" | jq -r '[.[].assets[]? | select(.name == "bzImage") | .browser_download_url][0] // empty')
-          IN_URL=$(echo "$RELS" | jq -r '[.[].assets[]? | select(.name == "initramfs.cpio.gz") | .browser_download_url][0] // empty')
-          PL_URL=$(echo "$RELS" | jq -r '[.[].assets[]? | select(.name == "linux-2048mb.bin") | .browser_download_url][0] // empty')
+          BZ_URL=$(echo "$RELS" | jq -r '[.[].assets[]? | select(.name|test("bzImage";"i")) | .browser_download_url][0] // empty')
+          IN_URL=$(echo "$RELS" | jq -r '[.[].assets[]? | select(.name|test("initramfs";"i")) | .browser_download_url][0] // empty')
+          PL_URL=$(echo "$RELS" | jq -r '[.[].assets[]? | select(.name|test("linux.*\\.bin$|payload.*\\.bin$";"i")) | .browser_download_url][0] // empty')
+
+          if [ -z "$PL_URL" ]; then
+            RELS2=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/whitehax0r/PS4-Linux-Loader/releases?per_page=10")
+            PL_URL=$(echo "$RELS2" | jq -r '[.[].assets[]? | select(.name|test("\\.bin$";"i")) | .browser_download_url][0] // empty')
+          fi
+
           echo "BZ=$BZ_URL"
           echo "IN=$IN_URL"
           echo "PL=$PL_URL"
-          test -n "$BZ_URL" && curl -fSL "$BZ_URL" -o assets/bzImage
-          test -n "$IN_URL" && curl -fSL "$IN_URL" -o assets/initramfs.cpio.gz
-          test -n "$PL_URL" && curl -fSL "$PL_URL" -o assets/payload.bin
+
+          curl -fSL "$BZ_URL" -o assets/bzImage
+          curl -fSL "$IN_URL" -o assets/initramfs.cpio.gz
+          curl -fSL "$PL_URL" -o assets/payload.bin
           ls -lh assets/
           test -s assets/bzImage && test -s assets/initramfs.cpio.gz && test -s assets/payload.bin
       - name: Download OpenOrbis toolchain
