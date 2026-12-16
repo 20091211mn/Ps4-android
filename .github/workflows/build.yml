@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install deps
-        run: sudo apt-get update -y && sudo apt-get install -y clang lld jq build-essential bc bison flex libssl-dev libelf-dev git
+        run: sudo apt-get update -y && sudo apt-get install -y clang lld jq
       - name: Install libssl1.1 (needed by PkgTool)
         run: |
           cd /tmp
@@ -25,31 +25,18 @@ jobs:
             curl -fsSL "$U" -o libssl1.1.deb && break
           done
           sudo dpkg -i libssl1.1.deb
-      - name: Build Android-enabled PS4 Linux Kernel (bzImage)
-        run: |
-          mkdir -p assets/boot /tmp/kbuild
-          if [ ! -f assets/boot/bzImage ]; then
-            git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git /tmp/atv-ps4
-            git clone https://github.com/sony-jaguar-devs/ps4-linux.git /tmp/ps4-linux
-            git -C /tmp/ps4-linux checkout --detach be8199c3c1617239c2b798663e86bc0dd22d2bdb
-            git -C /tmp/ps4-linux apply /tmp/atv-ps4/releases/release-1.0/kernel/liverpool-primary-formats.patch
-            cp /tmp/atv-ps4/releases/release-1.0/kernel/config /tmp/kbuild/.config
-            make -C /tmp/ps4-linux O=/tmp/kbuild olddefconfig
-            make -C /tmp/ps4-linux O=/tmp/kbuild -j"$(nproc)" bzImage
-            cp /tmp/kbuild/arch/x86/boot/bzImage assets/boot/bzImage
-          fi
-      - name: Fetch PS4 Linux Loader (payload.bin)
+      - name: Fetch PS4 Linux Kernel, Initramfs & Loader
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p assets/boot
-          if [ ! -f assets/boot/payload.bin ]; then
-            REL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/blue0x1/kali-ps4/releases/latest)
-            P_URL=$(echo "$REL" | jq -r '[(.assets // [])[] | select(.name|test("linux-2048mb\\.bin$";"i"))][0].browser_download_url // empty')
-            if [ -n "$P_URL" ]; then
-              curl -sL "$P_URL" -o assets/boot/payload.bin
-            fi
-          fi
+          REL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=1")
+          BZ_URL=$(echo "$REL" | jq -r '.[0].assets[]? | select(.name == "bzImage") | .browser_download_url' | head -1)
+          IN_URL=$(echo "$REL" | jq -r '.[0].assets[]? | select(.name == "initramfs.cpio.gz") | .browser_download_url' | head -1)
+          PL_URL=$(echo "$REL" | jq -r '.[0].assets[]? | select(.name == "linux-2048mb.bin") | .browser_download_url' | head -1)
+          [ -n "$BZ_URL" ] && curl -fSL "$BZ_URL" -o assets/boot/bzImage
+          [ -n "$IN_URL" ] && curl -fSL "$IN_URL" -o assets/boot/initramfs.cpio.gz
+          [ -n "$PL_URL" ] && curl -fSL "$PL_URL" -o assets/boot/payload.bin
           ls -lh assets/boot/
       - name: Download OpenOrbis toolchain
         env:
