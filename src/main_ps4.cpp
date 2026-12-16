@@ -1,8 +1,10 @@
-// PS4Droid - Integrated Linux + Android Boot Launcher for PS4 (OpenOrbis + Piglet GLES2)
+// PS4Droid - Integrated Linux + Android Boot Launcher with Auto-Downloader (OpenOrbis + Piglet GLES2)
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -16,10 +18,15 @@
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
 #include <orbis/Net.h>
+#include <orbis/Http.h>
+#include <orbis/Ssl.h>
 #include "gfx.h"
 
 #define OUT_W 1920
 #define OUT_H 1080
+
+// ضع هنا الرابط المباشر لملف android.img (أو عدّله لرابطك الخاص)
+#define DEFAULT_ANDROID_URL "https://github.com/odiecay/android-tv-ps4/releases/download/release-1.0/android.img"
 
 // ================= GPU (Piglet) =================
 struct NikShader { char* ident; unsigned char hash[16]; uint64_t len; unsigned char* code; };
@@ -125,7 +132,44 @@ static void present(const uint32_t* px, bool upload) {
   eglSwapBuffers(gD, gS);
 }
 
-// ================= File & Payload Helpers =================
+// ================= Globals & UI Render =================
+static Canvas cv;
+static std::string statusMsg = "جاهز — اضغط X للإقلاع أو تحميل Android تلقائياً";
+static float dlProgress = -1.0f;
+static bool hasKernel = false, hasInitrd = false, hasPayload = false, hasAndroid = false;
+
+static void renderScreen() {
+  cv.clear(Col::BG);
+  cv.rrect(120, 60, 1680, 90, 16, Col::PANEL);
+  cv.text(FONT_S, 160, 86, "PS4Droid — Android Boot Launcher", Col::GREEN);
+
+  cv.frame(120, 175, 1680, 680, 16, 2, Col::BORDER, Col::PANEL);
+  auto drawCheck = [&](int y, const char* label, const char* path, bool ok) {
+    cv.rrect(160, y, 1600, 90, 12, Col::PANEL2);
+    cv.text(FONT_S, 200, y + 26, label, Col::TEXT);
+    cv.text(FONT_C, 540, y + 28, path, Col::MUTED);
+    cv.textR(FONT_S, 1720, y + 26, ok ? "متوفر" : "مفقود", ok ? Col::GREEN : Col::RED);
+  };
+
+  drawCheck(220, "نواة Linux",      "/app0/assets/bzImage",            hasKernel);
+  drawCheck(340, "ملف Initramfs",   "/app0/assets/initramfs.cpio.gz",  hasInitrd);
+  drawCheck(460, "Linux Loader",    "/app0/assets/payload.bin",        hasPayload);
+  drawCheck(580, "صورة Android",    "/data/android/android.img",       hasAndroid);
+
+  if (dlProgress >= 0.0f) {
+    cv.rrect(160, 710, 1600, 32, 8, Col::PANEL2);
+    int barW = (int)(1600.0f * (dlProgress > 1.0f ? 1.0f : dlProgress));
+    if (barW > 0) cv.rrect(160, 710, barW, 32, 8, Col::GREEN);
+  }
+
+  cv.rrect(120, 885, 1680, 120, 16, Col::PANEL);
+  cv.text(FONT_S, 160, 908, statusMsg, Col::YELLOW, 1600);
+  cv.text(FONT_S, 160, 955, "X: تحميل / إقلاع إلى Android   |   □: فحص الملفات", Col::MUTED);
+
+  present(cv.px.data(), true);
+}
+
+// ================= File & Network Helpers =================
 static bool fileExists(const char* p) {
   struct stat st;
   return stat(p, &st) == 0 && st.st_size > 0;
@@ -146,9 +190,110 @@ static bool copyFile(const char* src, const char* dst) {
   return true;
 }
 
+static int sslSkipVerify(int, unsigned int, void*, int) { return 0; }
+
+static bool downloadAndroidImage(const char* url, const char* outPath) {
+  mkdir("/data/android", 0777);
+  std::string tmpPath = std::string(outPath) + ".part";
+
+  int libnetMemId = sceNetPoolCreate("ps4droid_net", 64 * 1024, 0);
+  if (libnetMemId < 0) { statusMsg = "فشل تهيئة ذاكرة الشبكة"; return false; }
+
+  int libsslCtxId = sceSslInit(1024 * 1024);
+  if (libsslCtxId < 0) { sceNetPoolDestroy(libnetMemId); statusMsg = "فشل تهيئة SSL"; return false; }
+
+  int libhttpCtxId = sceHttpInit(libnetMemId, libsslCtxId, 1024 * 1024);
+  if (libhttpCtxId < 0) { sceSslTerm(libsslCtxId); sceNetPoolDestroy(libnetMemId); statusMsg = "فشل تهيئة HTTP"; return false; }
+
+  int tplId = sceHttpCreateTemplate(libhttpCtxId, "PS4Droid/1.0", ORBIS_HTTP_VERSION_1_1, 1);
+  if (tplId < 0) { statusMsg = "فشل إنشاء قالب الاتصال"; return false; }
+
+  sceHttpsSetSslCallback(tplId, sslSkipVerify, NULL);
+  sceHttpSetAutoRedirect(tplId, 1);
+
+  int connId = sceHttpCreateConnectionWithURL(tplId, url, 1);
+  if (connId < 0) { sceHttpDeleteTemplate(tplId); statusMsg = "فشل الاتصال بالخادم — تحقق من الإنترنت"; return false; }
+
+  int reqId = sceHttpCreateRequestWithURL(connId, ORBIS_HTTP_METHOD_GET, url, 0);
+  if (reqId < 0 || sceHttpSendRequest(reqId, NULL, 0) < 0) {
+    sceHttpDeleteConnection(connId); sceHttpDeleteTemplate(tplId);
+    statusMsg = "تعذر إرسال طلب التحميل — تحقق من رابط android.img";
+    return false;
+  }
+
+  int statusCode = 0;
+  sceHttpGetStatusCode(reqId, &statusCode);
+  if (statusCode != 200 && statusCode != 206) {
+    char msg[128];
+    snprintf(msg, sizeof(msg), "الخادم أعاد خطأ HTTP %d (تأكد من وجود ملف android.img في الرابط)", statusCode);
+    statusMsg = msg;
+    sceHttpDeleteRequest(reqId); sceHttpDeleteConnection(connId); sceHttpDeleteTemplate(tplId);
+    return false;
+  }
+
+  uint64_t totalSize = 0;
+  int resType = 0;
+  sceHttpGetResponseContentLength(reqId, &resType, &totalSize);
+
+  FILE* out = fopen(tmpPath.c_str(), "wb");
+  if (!out) {
+    statusMsg = "تعذر الكتابة في /data/android/android.img (تأكد من المساحة الحرة)";
+    sceHttpDeleteRequest(reqId); sceHttpDeleteConnection(connId); sceHttpDeleteTemplate(tplId);
+    return false;
+  }
+
+  std::vector<uint8_t> buf(256 * 1024);
+  uint64_t downloaded = 0;
+  uint64_t lastUiUpdate = 0;
+  bool ok = true;
+
+  for (;;) {
+    int n = sceHttpReadData(reqId, buf.data(), buf.size());
+    if (n < 0) { ok = false; statusMsg = "انقطع الاتصال أثناء تحميل android.img"; break; }
+    if (n == 0) break;
+    if (fwrite(buf.data(), 1, (size_t)n, out) != (size_t)n) {
+      ok = false; statusMsg = "فشل حفظ البيانات — القرص ممتلئ"; break;
+    }
+    downloaded += (uint64_t)n;
+    if (downloaded - lastUiUpdate >= 2 * 1024 * 1024) {
+      lastUiUpdate = downloaded;
+      double mb = (double)downloaded / (1024.0 * 1024.0);
+      char prog[160];
+      if (totalSize > 0) {
+        dlProgress = (float)((double)downloaded / (double)totalSize);
+        double totMb = (double)totalSize / (1024.0 * 1024.0);
+        snprintf(prog, sizeof(prog), "جاري تحميل android.img: %.1f / %.1f MB (%.0f%%)", mb, totMb, dlProgress * 100.0f);
+      } else {
+        dlProgress = 0.5f;
+        snprintf(prog, sizeof(prog), "جاري تحميل android.img: %.1f MB...", mb);
+      }
+      statusMsg = prog;
+      renderScreen();
+    }
+  }
+
+  fclose(out);
+  sceHttpDeleteRequest(reqId);
+  sceHttpDeleteConnection(connId);
+  sceHttpDeleteTemplate(tplId);
+  sceHttpTerm(libhttpCtxId);
+  sceSslTerm(libsslCtxId);
+  sceNetPoolDestroy(libnetMemId);
+
+  if (!ok || downloaded == 0) {
+    unlink(tmpPath.c_str());
+    dlProgress = -1.0f;
+    return false;
+  }
+
+  rename(tmpPath.c_str(), outPath);
+  dlProgress = -1.0f;
+  return true;
+}
+
 static bool sendPayloadToBinLoader(const char* payloadPath, std::string& errOut) {
   FILE* f = fopen(payloadPath, "rb");
-  if (!f) { errOut = "لم يتم العثور على payload.bin داخل الحزمة أو /data/linux/boot/"; return false; }
+  if (!f) { errOut = "تعذر فتح payload.bin"; return false; }
   fseek(f, 0, SEEK_END);
   long sz = ftell(f);
   fseek(f, 0, SEEK_SET);
@@ -167,7 +312,7 @@ static bool sendPayloadToBinLoader(const char* payloadPath, std::string& errOut)
 
   if (connect(s, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
     close(s);
-    errOut = "فعّل GoldHEN -> Servers -> BinLoader (منفذ 9090) ثم أعد المحاولة";
+    errOut = "فعّل GoldHEN -> Servers -> BinLoader (منفذ 9090) ثم اضغط X";
     return false;
   }
 
@@ -181,24 +326,19 @@ static bool sendPayloadToBinLoader(const char* payloadPath, std::string& errOut)
   return true;
 }
 
-static std::string statusMsg = "جاهز — اضغط X لتحضير ملفات الإقلاع وتشغيل Android";
-
-static void bootAndroid(bool& hasKernel, bool& hasInitrd, bool& hasPayload) {
+static void bootAndroid() {
   mkdir("/data/linux", 0777);
   mkdir("/data/linux/boot", 0777);
   mkdir("/data/android", 0777);
 
-  if (fileExists("/app0/assets/bzImage"))
+  if (fileExists("/app0/assets/bzImage") && !fileExists("/data/linux/boot/bzImage"))
     copyFile("/app0/assets/bzImage", "/data/linux/boot/bzImage");
-  if (fileExists("/app0/assets/initramfs.cpio.gz"))
+  if (fileExists("/app0/assets/initramfs.cpio.gz") && !fileExists("/data/linux/boot/initramfs.cpio.gz"))
     copyFile("/app0/assets/initramfs.cpio.gz", "/data/linux/boot/initramfs.cpio.gz");
 
   hasKernel  = fileExists("/data/linux/boot/bzImage");
   hasInitrd  = fileExists("/data/linux/boot/initramfs.cpio.gz");
-
-  const char* payloadSrc = fileExists("/app0/assets/payload.bin")
-                             ? "/app0/assets/payload.bin"
-                             : "/data/linux/boot/payload.bin";
+  const char* payloadSrc = fileExists("/app0/assets/payload.bin") ? "/app0/assets/payload.bin" : "/data/linux/boot/payload.bin";
   hasPayload = fileExists(payloadSrc);
 
   if (!hasKernel || !hasInitrd || !hasPayload) {
@@ -206,8 +346,30 @@ static void bootAndroid(bool& hasKernel, bool& hasInitrd, bool& hasPayload) {
     return;
   }
 
+  hasAndroid = fileExists("/data/android/android.img") || fileExists("/mnt/usb0/android/android.img");
+  if (!hasAndroid) {
+    std::string url = DEFAULT_ANDROID_URL;
+    FILE* uf = fopen("/data/android/url.txt", "r");
+    if (uf) {
+      char line[512] = {0};
+      if (fgets(line, sizeof(line), uf)) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r' || line[len-1] == ' ')) line[--len] = 0;
+        if (len > 8) url = line;
+      }
+      fclose(uf);
+    }
+    statusMsg = "بدء التحميل التلقائي لـ android.img...";
+    renderScreen();
+    if (!downloadAndroidImage(url.c_str(), "/data/android/android.img")) {
+      return;
+    }
+    hasAndroid = true;
+  }
+
   std::string err;
-  statusMsg = "جاري إرسال Linux Loader وتشغيل Android...";
+  statusMsg = "جاري إرسال Linux Loader عبر المنفذ 9090...";
+  renderScreen();
   if (!sendPayloadToBinLoader(payloadSrc, err)) {
     statusMsg = err;
   }
@@ -216,6 +378,8 @@ static void bootAndroid(bool& hasKernel, bool& hasInitrd, bool& hasPayload) {
 // ================= Main =================
 int main(int, char**) {
   sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
+  sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP);
+  sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SSL);
   sceNetInit();
 
   int uid = 0, padH = -1;
@@ -229,14 +393,15 @@ int main(int, char**) {
   padH = scePadOpen(uid, 0, 0, NULL);
 
   if (!glInit()) { for (;;) sceKernelUsleep(100000); }
-
-  Canvas cv;
   cv.init(OUT_W, OUT_H);
 
-  bool hasKernel  = fileExists("/app0/assets/bzImage") || fileExists("/data/linux/boot/bzImage");
-  bool hasInitrd  = fileExists("/app0/assets/initramfs.cpio.gz") || fileExists("/data/linux/boot/initramfs.cpio.gz");
-  bool hasPayload = fileExists("/app0/assets/payload.bin") || fileExists("/data/linux/boot/payload.bin");
-  bool hasAndroid = fileExists("/data/android/android.img") || fileExists("/mnt/usb0/android/android.img");
+  auto refreshFlags = [&]() {
+    hasKernel  = fileExists("/app0/assets/bzImage") || fileExists("/data/linux/boot/bzImage");
+    hasInitrd  = fileExists("/app0/assets/initramfs.cpio.gz") || fileExists("/data/linux/boot/initramfs.cpio.gz");
+    hasPayload = fileExists("/app0/assets/payload.bin") || fileExists("/data/linux/boot/payload.bin");
+    hasAndroid = fileExists("/data/android/android.img") || fileExists("/mnt/usb0/android/android.img");
+  };
+  refreshFlags();
 
   bool dirty = true;
   uint32_t prevB = 0;
@@ -249,41 +414,17 @@ int main(int, char**) {
     prevB = pd.buttons;
 
     if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-      bootAndroid(hasKernel, hasInitrd, hasPayload);
+      bootAndroid();
       dirty = true;
     }
     if (pressed & ORBIS_PAD_BUTTON_SQUARE) {
-      hasKernel  = fileExists("/app0/assets/bzImage") || fileExists("/data/linux/boot/bzImage");
-      hasInitrd  = fileExists("/app0/assets/initramfs.cpio.gz") || fileExists("/data/linux/boot/initramfs.cpio.gz");
-      hasPayload = fileExists("/app0/assets/payload.bin") || fileExists("/data/linux/boot/payload.bin");
-      hasAndroid = fileExists("/data/android/android.img") || fileExists("/mnt/usb0/android/android.img");
-      statusMsg = "تم إعادة فحص ملفات الإقلاع وصورة Android";
+      refreshFlags();
+      statusMsg = "تم إعادة فحص الملفات";
       dirty = true;
     }
 
     if (dirty) {
-      cv.clear(Col::BG);
-      cv.rrect(60, 40, 1800, 100, 16, Col::PANEL);
-      cv.text(FONT_S, 100, 68, "PS4Droid — Android Boot Launcher (Linux + Android x86)", Col::GREEN);
-
-      cv.frame(60, 170, 1800, 720, 16, 2, Col::BORDER, Col::PANEL);
-      auto drawCheck = [&](int y, const char* label, const char* path, bool ok) {
-        cv.rrect(100, y, 1720, 90, 12, Col::PANEL2);
-        cv.text(FONT_S, 140, y + 26, label, Col::TEXT);
-        cv.text(FONT_C, 560, y + 28, path, Col::MUTED);
-        cv.textR(FONT_S, 1780, y + 26, ok ? "متوفر" : "مفقود", ok ? Col::GREEN : Col::RED);
-      };
-
-      drawCheck(220, "نواة Linux",       "/app0/assets/bzImage",            hasKernel);
-      drawCheck(340, "ملف Initramfs",    "/app0/assets/initramfs.cpio.gz",  hasInitrd);
-      drawCheck(460, "Linux Loader",     "/app0/assets/payload.bin",        hasPayload);
-      drawCheck(580, "صورة Android",     "/data/android/android.img (أو USB)",   hasAndroid);
-
-      cv.rrect(60, 920, 1800, 110, 16, Col::PANEL);
-      cv.text(FONT_S, 100, 940, statusMsg, Col::YELLOW, 1720);
-      cv.text(FONT_S, 100, 985, "X: إقلاع إلى Android   |   □: فحص الملفات", Col::MUTED);
-
-      present(cv.px.data(), true);
+      renderScreen();
       dirty = false;
     } else {
       present(cv.px.data(), false);
