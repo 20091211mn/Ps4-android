@@ -188,16 +188,16 @@ static void bootAndroid(bool& hasKernel, bool& hasInitrd, bool& hasPayload) {
   mkdir("/data/linux/boot", 0777);
   mkdir("/data/android", 0777);
 
-  if (fileExists("/app0/assets/boot/bzImage"))
-    copyFile("/app0/assets/boot/bzImage", "/data/linux/boot/bzImage");
-  if (fileExists("/app0/assets/boot/initramfs.cpio.gz"))
-    copyFile("/app0/assets/boot/initramfs.cpio.gz", "/data/linux/boot/initramfs.cpio.gz");
+  if (fileExists("/app0/assets/bzImage"))
+    copyFile("/app0/assets/bzImage", "/data/linux/boot/bzImage");
+  if (fileExists("/app0/assets/initramfs.cpio.gz"))
+    copyFile("/app0/assets/initramfs.cpio.gz", "/data/linux/boot/initramfs.cpio.gz");
 
   hasKernel  = fileExists("/data/linux/boot/bzImage");
   hasInitrd  = fileExists("/data/linux/boot/initramfs.cpio.gz");
 
-  const char* payloadSrc = fileExists("/app0/assets/boot/payload.bin")
-                             ? "/app0/assets/boot/payload.bin"
+  const char* payloadSrc = fileExists("/app0/assets/payload.bin")
+                             ? "/app0/assets/payload.bin"
                              : "/data/linux/boot/payload.bin";
   hasPayload = fileExists(payloadSrc);
 
@@ -233,9 +233,9 @@ int main(int, char**) {
   Canvas cv;
   cv.init(OUT_W, OUT_H);
 
-  bool hasKernel  = fileExists("/app0/assets/boot/bzImage") || fileExists("/data/linux/boot/bzImage");
-  bool hasInitrd  = fileExists("/app0/assets/boot/initramfs.cpio.gz") || fileExists("/data/linux/boot/initramfs.cpio.gz");
-  bool hasPayload = fileExists("/app0/assets/boot/payload.bin") || fileExists("/data/linux/boot/payload.bin");
+  bool hasKernel  = fileExists("/app0/assets/bzImage") || fileExists("/data/linux/boot/bzImage");
+  bool hasInitrd  = fileExists("/app0/assets/initramfs.cpio.gz") || fileExists("/data/linux/boot/initramfs.cpio.gz");
+  bool hasPayload = fileExists("/app0/assets/payload.bin") || fileExists("/data/linux/boot/payload.bin");
   bool hasAndroid = fileExists("/data/android/android.img") || fileExists("/mnt/usb0/android/android.img");
 
   bool dirty = true;
@@ -253,9 +253,9 @@ int main(int, char**) {
       dirty = true;
     }
     if (pressed & ORBIS_PAD_BUTTON_SQUARE) {
-      hasKernel  = fileExists("/app0/assets/boot/bzImage") || fileExists("/data/linux/boot/bzImage");
-      hasInitrd  = fileExists("/app0/assets/boot/initramfs.cpio.gz") || fileExists("/data/linux/boot/initramfs.cpio.gz");
-      hasPayload = fileExists("/app0/assets/boot/payload.bin") || fileExists("/data/linux/boot/payload.bin");
+      hasKernel  = fileExists("/app0/assets/bzImage") || fileExists("/data/linux/boot/bzImage");
+      hasInitrd  = fileExists("/app0/assets/initramfs.cpio.gz") || fileExists("/data/linux/boot/initramfs.cpio.gz");
+      hasPayload = fileExists("/app0/assets/payload.bin") || fileExists("/data/linux/boot/payload.bin");
       hasAndroid = fileExists("/data/android/android.img") || fileExists("/mnt/usb0/android/android.img");
       statusMsg = "تم إعادة فحص ملفات الإقلاع وصورة Android";
       dirty = true;
@@ -274,9 +274,9 @@ int main(int, char**) {
         cv.textR(FONT_S, 1780, y + 26, ok ? "متوفر" : "مفقود", ok ? Col::GREEN : Col::RED);
       };
 
-      drawCheck(220, "نواة Linux",       "/app0/assets/boot/bzImage",            hasKernel);
-      drawCheck(340, "ملف Initramfs",    "/app0/assets/boot/initramfs.cpio.gz",  hasInitrd);
-      drawCheck(460, "Linux Loader",     "/app0/assets/boot/payload.bin",        hasPayload);
+      drawCheck(220, "نواة Linux",       "/app0/assets/bzImage",            hasKernel);
+      drawCheck(340, "ملف Initramfs",    "/app0/assets/initramfs.cpio.gz",  hasInitrd);
+      drawCheck(460, "Linux Loader",     "/app0/assets/payload.bin",        hasPayload);
       drawCheck(580, "صورة Android",     "/data/android/android.img (أو USB)",   hasAndroid);
 
       cv.rrect(60, 920, 1800, 110, 16, Col::PANEL);

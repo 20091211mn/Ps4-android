@@ -29,15 +29,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p assets/boot
+          mkdir -p assets
           REL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=1")
           BZ_URL=$(echo "$REL" | jq -r '.[0].assets[]? | select(.name == "bzImage") | .browser_download_url' | head -1)
           IN_URL=$(echo "$REL" | jq -r '.[0].assets[]? | select(.name == "initramfs.cpio.gz") | .browser_download_url' | head -1)
           PL_URL=$(echo "$REL" | jq -r '.[0].assets[]? | select(.name == "linux-2048mb.bin") | .browser_download_url' | head -1)
-          [ -n "$BZ_URL" ] && curl -fSL "$BZ_URL" -o assets/boot/bzImage
-          [ -n "$IN_URL" ] && curl -fSL "$IN_URL" -o assets/boot/initramfs.cpio.gz
-          [ -n "$PL_URL" ] && curl -fSL "$PL_URL" -o assets/boot/payload.bin
-          ls -lh assets/boot/
+          [ -n "$BZ_URL" ] && curl -fSL "$BZ_URL" -o assets/bzImage
+          [ -n "$IN_URL" ] && curl -fSL "$IN_URL" -o assets/initramfs.cpio.gz
+          [ -n "$PL_URL" ] && curl -fSL "$PL_URL" -o assets/payload.bin
+          ls -lh assets/
       - name: Download OpenOrbis toolchain
         env:
           GH_TOKEN: ${{ github.token }}
@@ -62,11 +62,9 @@ jobs:
             cp -r /tmp/oo-src/samples/piglet "$S/piglet"
           fi
           rm -rf "$S/$N"; cp -r "$S/piglet" "$S/$N"
-          rm -rf "$S/$N/piglet" "$S/$N/assets"; mkdir -p "$S/$N/$N" "$S/$N/assets/boot"
+          rm -rf "$S/$N/piglet" "$S/$N/assets"; mkdir -p "$S/$N/$N" "$S/$N/assets"
           cp src/*.h "$S/$N/$N/"; cp src/main_ps4.cpp "$S/$N/$N/main.cpp"
-          if [ -d "$GITHUB_WORKSPACE/assets/boot" ]; then
-            cp -r "$GITHUB_WORKSPACE/assets/boot/." "$S/$N/assets/boot/" || true
-          fi
+          cp assets/bzImage assets/initramfs.cpio.gz assets/payload.bin "$S/$N/assets/"
           ( cd "$S/$N"
             sed -i "s/^LIBS .*/LIBS        := -lc -lkernel -lc++ -lSceShellCoreUtil -lSceSysmodule -lSceSystemService -lScePigletv2VSH -lScePrecompiledShaders -lSceRtc -lSceUserService -lScePad -lSceNet/" Makefile
             sed -i "s/^EXTRAFLAGS .*/EXTRAFLAGS  := -fexceptions -fcxx-exceptions -O2 -std=gnu++17/" Makefile
