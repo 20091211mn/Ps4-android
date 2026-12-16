@@ -1,18 +1,21 @@
-// PS4Droid - Android Emulator / Launcher Shell for PS4 (OpenOrbis + Piglet GLES2)
+// PS4Droid - Integrated Linux + Android Boot Launcher for PS4 (OpenOrbis + Piglet GLES2)
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <dirent.h>
+#include <unistd.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <string>
 #include <vector>
-#include <algorithm>
 #include <orbis/libkernel.h>
 #include <orbis/Pigletv2VSH.h>
 #include <orbis/SystemService.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
+#include <orbis/Net.h>
 #include "gfx.h"
 
 #define OUT_W 1920
@@ -122,44 +125,98 @@ static void present(const uint32_t* px, bool upload) {
   eglSwapBuffers(gD, gS);
 }
 
-// ================= Android Target Scanner & Hook =================
-struct AndroidItem {
-  std::string name;
-  std::string path;
-  std::string kind;
-};
-
-static bool endsWith(const std::string& s, const char* ext) {
-  size_t n = strlen(ext);
-  if (s.size() < n) return false;
-  return strcasecmp(s.c_str() + s.size() - n, ext) == 0;
+// ================= File & Payload Helpers =================
+static bool fileExists(const char* p) {
+  struct stat st;
+  return stat(p, &st) == 0 && st.st_size > 0;
 }
 
-static void scanDir(const char* dirPath, std::vector<AndroidItem>& out) {
-  DIR* d = opendir(dirPath);
-  if (!d) return;
-  struct dirent* e;
-  while ((e = readdir(d)) != NULL) {
-    if (e->d_name[0] == '.') continue;
-    std::string nm = e->d_name;
-    std::string full = std::string(dirPath) + "/" + nm;
-    if (endsWith(nm, ".apk")) out.push_back({nm, full, "APK"});
-    else if (endsWith(nm, ".img")) out.push_back({nm, full, "IMG"});
-    else if (endsWith(nm, ".iso")) out.push_back({nm, full, "ISO"});
+static bool copyFile(const char* src, const char* dst) {
+  FILE* in = fopen(src, "rb");
+  if (!in) return false;
+  FILE* out = fopen(dst, "wb");
+  if (!out) { fclose(in); return false; }
+  char buf[65536];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+    if (fwrite(buf, 1, n, out) != n) { fclose(in); fclose(out); return false; }
   }
-  closedir(d);
+  fclose(in);
+  fclose(out);
+  return true;
 }
 
-static std::string statusMsg = "جاهز — ضع ملفات .apk أو .img في /data/android أو /mnt/usb0/android";
+static bool sendPayloadToBinLoader(const char* payloadPath, std::string& errOut) {
+  FILE* f = fopen(payloadPath, "rb");
+  if (!f) { errOut = "لم يتم العثور على payload.bin داخل الحزمة أو /data/linux/boot/"; return false; }
+  fseek(f, 0, SEEK_END);
+  long sz = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  if (sz <= 0) { fclose(f); errOut = "ملف payload.bin فارغ"; return false; }
+  std::vector<uint8_t> buf((size_t)sz);
+  if (fread(buf.data(), 1, (size_t)sz, f) != (size_t)sz) { fclose(f); errOut = "فشل قراءة payload.bin"; return false; }
+  fclose(f);
 
-static void launchAndroidTarget(const AndroidItem& item) {
-  // TODO: هنا يتم ربط محرك المحاكاة (QEMU / ART / Linux Payload Loader)
-  statusMsg = "تم تحديد: " + item.name + " (" + item.kind + ") — بانتظار ربط نواة التشغيل";
+  int s = socket(AF_INET, SOCK_STREAM, 0);
+  if (s < 0) { errOut = "فشل فتح منفذ الشبكة المحلي"; return false; }
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(9090);
+  addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+  if (connect(s, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+    close(s);
+    errOut = "فعّل GoldHEN -> Servers -> BinLoader (منفذ 9090) ثم أعد المحاولة";
+    return false;
+  }
+
+  size_t sent = 0;
+  while (sent < buf.size()) {
+    ssize_t r = send(s, buf.data() + sent, buf.size() - sent, 0);
+    if (r <= 0) { close(s); errOut = "انقطع الإرسال إلى BinLoader"; return false; }
+    sent += (size_t)r;
+  }
+  close(s);
+  return true;
+}
+
+static std::string statusMsg = "جاهز — اضغط X لتحضير ملفات الإقلاع وتشغيل Android";
+
+static void bootAndroid(bool& hasKernel, bool& hasInitrd, bool& hasPayload) {
+  mkdir("/data/linux", 0777);
+  mkdir("/data/linux/boot", 0777);
+  mkdir("/data/android", 0777);
+
+  if (fileExists("/app0/assets/boot/bzImage"))
+    copyFile("/app0/assets/boot/bzImage", "/data/linux/boot/bzImage");
+  if (fileExists("/app0/assets/boot/initramfs.cpio.gz"))
+    copyFile("/app0/assets/boot/initramfs.cpio.gz", "/data/linux/boot/initramfs.cpio.gz");
+
+  hasKernel  = fileExists("/data/linux/boot/bzImage");
+  hasInitrd  = fileExists("/data/linux/boot/initramfs.cpio.gz");
+
+  const char* payloadSrc = fileExists("/app0/assets/boot/payload.bin")
+                             ? "/app0/assets/boot/payload.bin"
+                             : "/data/linux/boot/payload.bin";
+  hasPayload = fileExists(payloadSrc);
+
+  if (!hasKernel || !hasInitrd || !hasPayload) {
+    statusMsg = "ملفات الإقلاع ناقصة: تأكد من bzImage و initramfs.cpio.gz و payload.bin";
+    return;
+  }
+
+  std::string err;
+  statusMsg = "جاري إرسال Linux Loader وتشغيل Android...";
+  if (!sendPayloadToBinLoader(payloadSrc, err)) {
+    statusMsg = err;
+  }
 }
 
 // ================= Main =================
 int main(int, char**) {
-  mkdir("/data/android", 0777);
+  sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
+  sceNetInit();
 
   int uid = 0, padH = -1;
   sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_USER_SERVICE);
@@ -176,15 +233,11 @@ int main(int, char**) {
   Canvas cv;
   cv.init(OUT_W, OUT_H);
 
-  std::vector<AndroidItem> items;
-  auto rescan = [&]() {
-    items.clear();
-    scanDir("/data/android", items);
-    scanDir("/mnt/usb0/android", items);
-  };
-  rescan();
+  bool hasKernel  = fileExists("/app0/assets/boot/bzImage") || fileExists("/data/linux/boot/bzImage");
+  bool hasInitrd  = fileExists("/app0/assets/boot/initramfs.cpio.gz") || fileExists("/data/linux/boot/initramfs.cpio.gz");
+  bool hasPayload = fileExists("/app0/assets/boot/payload.bin") || fileExists("/data/linux/boot/payload.bin");
+  bool hasAndroid = fileExists("/data/android/android.img") || fileExists("/mnt/usb0/android/android.img");
 
-  int sel = 0;
   bool dirty = true;
   uint32_t prevB = 0;
 
@@ -192,49 +245,43 @@ int main(int, char**) {
     OrbisPadData pd;
     memset(&pd, 0, sizeof(pd));
     if (padH >= 0) scePadReadState(padH, &pd);
-    uint32_t b = pd.buttons;
-    uint32_t pressed = b & ~prevB;
-    prevB = b;
+    uint32_t pressed = pd.buttons & ~prevB;
+    prevB = pd.buttons;
 
-    if (!items.empty()) {
-      if (pressed & ORBIS_PAD_BUTTON_UP)   { sel = (sel - 1 + (int)items.size()) % (int)items.size(); dirty = true; }
-      if (pressed & ORBIS_PAD_BUTTON_DOWN) { sel = (sel + 1) % (int)items.size(); dirty = true; }
-      if (pressed & ORBIS_PAD_BUTTON_CROSS) { launchAndroidTarget(items[sel]); dirty = true; }
+    if (pressed & ORBIS_PAD_BUTTON_CROSS) {
+      bootAndroid(hasKernel, hasInitrd, hasPayload);
+      dirty = true;
     }
     if (pressed & ORBIS_PAD_BUTTON_SQUARE) {
-      rescan();
-      sel = 0;
-      statusMsg = "تم تحديث القائمة (" + std::to_string(items.size()) + " ملفات)";
+      hasKernel  = fileExists("/app0/assets/boot/bzImage") || fileExists("/data/linux/boot/bzImage");
+      hasInitrd  = fileExists("/app0/assets/boot/initramfs.cpio.gz") || fileExists("/data/linux/boot/initramfs.cpio.gz");
+      hasPayload = fileExists("/app0/assets/boot/payload.bin") || fileExists("/data/linux/boot/payload.bin");
+      hasAndroid = fileExists("/data/android/android.img") || fileExists("/mnt/usb0/android/android.img");
+      statusMsg = "تم إعادة فحص ملفات الإقلاع وصورة Android";
       dirty = true;
     }
 
     if (dirty) {
       cv.clear(Col::BG);
-      // الشريط العلوي
       cv.rrect(60, 40, 1800, 100, 16, Col::PANEL);
-      cv.text(FONT_S, 100, 68, "PS4Droid — Android Launcher Shell (OrbisOS / Piglet)", Col::GREEN);
+      cv.text(FONT_S, 100, 68, "PS4Droid — Android Boot Launcher (Linux + Android x86)", Col::GREEN);
 
-      // قائمة الملفات
       cv.frame(60, 170, 1800, 720, 16, 2, Col::BORDER, Col::PANEL);
-      if (items.empty()) {
-        cv.textC(FONT_S, OUT_W / 2, 480, "لا توجد ملفات .apk أو .img حالياً", Col::MUTED);
-        cv.textC(FONT_S, OUT_W / 2, 530, "المسارات المدعومة: /data/android/  أو  /mnt/usb0/android/", Col::ACCENT);
-      } else {
-        int maxShow = std::min((int)items.size(), 9);
-        for (int i = 0; i < maxShow; i++) {
-          int y = 200 + i * 74;
-          bool isSel = (i == sel);
-          cv.rrect(90, y, 1740, 62, 10, isSel ? Col::SEL : Col::PANEL2);
-          cv.text(FONT_C, 120, y + 16, "[" + items[i].kind + "]", Col::GREEN);
-          cv.text(FONT_S, 230, y + 16, items[i].name, Col::TEXT, 1100);
-          cv.textR(FONT_C, 1800, y + 16, items[i].path, Col::MUTED, 500);
-        }
-      }
+      auto drawCheck = [&](int y, const char* label, const char* path, bool ok) {
+        cv.rrect(100, y, 1720, 90, 12, Col::PANEL2);
+        cv.text(FONT_S, 140, y + 26, label, Col::TEXT);
+        cv.text(FONT_C, 560, y + 28, path, Col::MUTED);
+        cv.textR(FONT_S, 1780, y + 26, ok ? "متوفر" : "مفقود", ok ? Col::GREEN : Col::RED);
+      };
 
-      // الشريط السفلي للحالة والأزرار
+      drawCheck(220, "نواة Linux",       "/app0/assets/boot/bzImage",            hasKernel);
+      drawCheck(340, "ملف Initramfs",    "/app0/assets/boot/initramfs.cpio.gz",  hasInitrd);
+      drawCheck(460, "Linux Loader",     "/app0/assets/boot/payload.bin",        hasPayload);
+      drawCheck(580, "صورة Android",     "/data/android/android.img (أو USB)",   hasAndroid);
+
       cv.rrect(60, 920, 1800, 110, 16, Col::PANEL);
       cv.text(FONT_S, 100, 940, statusMsg, Col::YELLOW, 1720);
-      cv.text(FONT_S, 100, 985, "X: تشغيل/تحديد   |   □: تحديث القائمة   |   ↑↓: تنقل", Col::MUTED);
+      cv.text(FONT_S, 100, 985, "X: إقلاع إلى Android   |   □: فحص الملفات", Col::MUTED);
 
       present(cv.px.data(), true);
       dirty = false;

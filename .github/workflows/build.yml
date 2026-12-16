@@ -49,10 +49,13 @@ jobs:
             cp -r /tmp/oo-src/samples/piglet "$S/piglet"
           fi
           rm -rf "$S/$N"; cp -r "$S/piglet" "$S/$N"
-          rm -rf "$S/$N/piglet" "$S/$N/assets"; mkdir -p "$S/$N/$N"
+          rm -rf "$S/$N/piglet" "$S/$N/assets"; mkdir -p "$S/$N/$N" "$S/$N/assets/boot"
           cp src/*.h "$S/$N/$N/"; cp src/main_ps4.cpp "$S/$N/$N/main.cpp"
+          if [ -d "$GITHUB_WORKSPACE/assets/boot" ]; then
+            cp -r "$GITHUB_WORKSPACE/assets/boot/." "$S/$N/assets/boot/" || true
+          fi
           ( cd "$S/$N"
-            sed -i "s/^LIBS .*/LIBS        := -lc -lkernel -lc++ -lSceShellCoreUtil -lSceSysmodule -lSceSystemService -lScePigletv2VSH -lScePrecompiledShaders -lSceRtc -lSceUserService -lScePad/" Makefile
+            sed -i "s/^LIBS .*/LIBS        := -lc -lkernel -lc++ -lSceShellCoreUtil -lSceSysmodule -lSceSystemService -lScePigletv2VSH -lScePrecompiledShaders -lSceRtc -lSceUserService -lScePad -lSceNet/" Makefile
             sed -i "s/^EXTRAFLAGS .*/EXTRAFLAGS  := -fexceptions -fcxx-exceptions -O2 -std=gnu++17/" Makefile
             sed -i "s/^VERSION .*/VERSION     := $VER/; s/^TITLE .*/TITLE       := PS4Droid/; s/^TITLE_ID .*/TITLE_ID    := DRID00001/; s/^CONTENT_ID .*/CONTENT_ID  := IV0000-DRID00001_00-PS4DROIDEMU00000/" Makefile
             cp "$GITHUB_WORKSPACE/sce_sys/icon0.png" sce_sys/icon0.png
