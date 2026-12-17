@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-22.04
     env:
       GH_TOKEN: ${{ github.token }}
+      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1'
+      CLR_OPENSSL_VERSION_OVERRIDE: '1.1'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -19,6 +21,32 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
           df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y clang lld jq python3 python3-pil build-essential git curl
+          cd /tmp
+          for U in http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2_amd64.deb; do
+            curl -fsSL "$U" -o libssl1.1.deb && break
+          done
+          sudo dpkg -i libssl1.1.deb
+          mkdir -p /tmp/empty-runtime
+
+      - name: Download OpenOrbis toolchain
+        run: |
+          URL=""
+          for i in 1 2 3 4 5; do
+            URL=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest | jq -r '[(.assets // [])[] | select(.name|test("linux|toolchain";"i"))][0].browser_download_url // empty')
+            [ -n "$URL" ] && break
+            sleep 8
+          done
+          [ -n "$URL" ] || { echo "no toolchain"; exit 1; }
+          mkdir -p /tmp/oo && curl -sL "$URL" -o /tmp/oo/tc.pkg
+          cd /tmp/oo && (tar -xf tc.pkg 2>/dev/null || unzip -q tc.pkg)
+          LX=$(find /tmp/oo -name link.x | head -1)
+          echo "OO_PS4_TOOLCHAIN=$(dirname "$LX")" >> "$GITHUB_ENV"
+          chmod -R +x "$(dirname "$LX")/bin" || true
 
       - name: Download & verify system.sfs on GitHub servers
         run: |
@@ -34,42 +62,46 @@ jobs:
             exit 1
           fi
           rm -f system.sfs.part*
-          echo "OK: system.sfs ready ($ACTUAL_BYTES bytes)"
           ls -lh system.sfs
 
-      - name: Clone Android 16 v0.1 source & inspect builder
+      - name: Clone Android 16 v0.1 source & prepare helpers
         run: |
           git clone --depth 1 --branch v0.1 https://github.com/odiecay/android-tv-ps4.git src-atv16
           cd src-atv16
-          echo "=== RELEASES DIR ==="
-          ls -la releases/ || true
-          echo "=== ANDROID16 DIR ==="
-          ls -la releases/android16/ || true
-          echo "=== BUILD.md ==="
-          cat releases/android16/BUILD.md || true
-          echo "=== build-package.py args ==="
-          grep -nE 'add_argument|system\.sfs|SYSTEM' releases/android16/scripts/build-package.py scripts/build-package.py 2>/dev/null || true
+          mkdir -p build/deps build/assets build/package build/dist
+          git clone https://github.com/sleirsgoevy/ps4-libjbc.git build/deps/libjbc
+          git -C build/deps/libjbc checkout --detach 4dd18714fa7af7e15813d6a11537b60bb8c6f79c
+          git clone https://github.com/Scene-Collective/ps4-payload-sdk.git build/deps/payload-sdk
+          git -C build/deps/payload-sdk checkout --detach b7326416c23ce14639e9180a24093bdc5eedb579
+          python3 releases/release-1.0/prepare-build.py \
+            --sdk "$OO_PS4_TOOLCHAIN" \
+            --libjbc build/deps/libjbc \
+            --payload-sdk build/deps/payload-sdk \
+            --output build/prepared
 
-      - name: Patch SYSTEM_BYTES & run build.sh
+      - name: Patch SYSTEM_BYTES & run Android 16 build.sh
         run: |
           cd src-atv16
           META=$(find . -name "image-metadata.h" | head -1)
           if [ -n "$META" ]; then
-            echo "Patching $META"
             sed -i -E 's/(SYSTEM_BYTES[[:space:]]*=?\s*)[0-9]+/\12312237056/' "$META"
             grep -n "SYSTEM_BYTES" "$META" || true
           fi
-          if [ ! -f releases/android16/build.sh ]; then
-            echo "ERROR: releases/android16/build.sh not found in v0.1 tag." >&2
-            exit 1
-          fi
-          mkdir -p releases/android16/assets
-          cp "$GITHUB_WORKSPACE/work/system.sfs" releases/android16/assets/system.sfs
-          bash releases/android16/build.sh
+          cp "$GITHUB_WORKSPACE/work/system.sfs" build/assets/system.sfs
+          bash releases/android16/build.sh \
+            --sdk "$OO_PS4_TOOLCHAIN" \
+            --template build/prepared/template \
+            --objects build/prepared/objects \
+            --runtime /tmp/empty-runtime \
+            --assets build/assets \
+            --build build/package \
+            --output build/dist \
+            --probe-build build/prepared/payload \
+            --probe-linker releases/release-1.0/helpers/linker.x
 
       - name: Split final PKG under 2 GiB & upload to release
         run: |
-          PKG=$(find src-atv16 -name "*.pkg" -type f -printf "%T@ %p\n" | sort -n | tail -1 | cut -d' ' -f2-)
+          PKG=$(find src-atv16/build/dist -name "*.pkg" -type f -printf "%T@ %p\n" | sort -n | tail -1 | cut -d' ' -f2-)
           if [ -z "$PKG" ]; then
             echo "ERROR: No .pkg file produced." >&2
             exit 1
