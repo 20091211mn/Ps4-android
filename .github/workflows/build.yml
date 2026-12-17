@@ -2,8 +2,6 @@ name: Build PS4Droid PKG
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 
 permissions:
   contents: write

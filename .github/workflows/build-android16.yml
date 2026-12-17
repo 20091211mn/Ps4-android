@@ -2,6 +2,8 @@ name: Build PS4 Android 16 PKG
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
 
 permissions:
   contents: write
@@ -53,21 +55,25 @@ jobs:
           echo "OO_PS4_TOOLCHAIN=$(dirname "$LX")" >> "$GITHUB_ENV"
           chmod -R +x "$(dirname "$LX")/bin" || true
 
-      - name: Download & verify system.sfs on GitHub servers
+      - name: Download & verify system.sfs + any extra v0.1 assets from release
         run: |
-          mkdir -p work
+          mkdir -p work/assets
           cd work
           gh release download latest -R 20091211mn/Ps4-android \
             -p 'system.sfs.part*' -p SHA256SUMS
           sha256sum -c SHA256SUMS
-          cat system.sfs.part00 system.sfs.part01 system.sfs.part02 > system.sfs
-          ACTUAL_BYTES=$(stat -c%s system.sfs)
+          cat system.sfs.part00 system.sfs.part01 system.sfs.part02 > assets/system.sfs
+          ACTUAL_BYTES=$(stat -c%s assets/system.sfs)
           if [ "$ACTUAL_BYTES" -ne 2312237056 ]; then
             echo "ERROR: system.sfs is $ACTUAL_BYTES bytes (expected 2312237056)" >&2
             exit 1
           fi
           rm -f system.sfs.part*
-          ls -lh system.sfs
+          # تحميل باقي ملفات v0.1 إن وُجدت في release latest
+          for F in initramfs.cpio.xz data-gib.txt mt7668-wifi.tar.gz libgallium-baseline.so vram.txt linux.elf bzImage bootargs.txt bundled-apps.sfs ndk-translation.tar.gz; do
+            gh release download latest -R 20091211mn/Ps4-android -p "$F" -D assets/ 2>/dev/null || true
+          done
+          ls -lh assets/
 
       - name: Clone Android 16 v0.1 source & prepare helpers
         run: |
@@ -92,7 +98,7 @@ jobs:
             sed -i -E 's/(SYSTEM_BYTES[[:space:]]*=?\s*)[0-9]+/\12312237056/' "$META"
             grep -n "SYSTEM_BYTES" "$META" || true
           fi
-          cp "$GITHUB_WORKSPACE/work/system.sfs" build/assets/system.sfs
+          cp -r "$GITHUB_WORKSPACE/work/assets/." build/assets/
           bash releases/android16/build.sh \
             --sdk "$OO_PS4_TOOLCHAIN" \
             --template build/prepared/template \
