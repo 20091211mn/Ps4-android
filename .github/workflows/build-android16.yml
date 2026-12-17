@@ -1,0 +1,74 @@
+name: Build PS4 Android 16 PKG
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+          df -h
+
+      - name: Download & verify system.sfs on GitHub servers
+        run: |
+          mkdir -p work
+          cd work
+          gh release download latest -R 20091211mn/Ps4-android \
+            -p 'system.sfs.part*' -p SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat system.sfs.part00 system.sfs.part01 system.sfs.part02 > system.sfs
+          ACTUAL_BYTES=$(stat -c%s system.sfs)
+          if [ "$ACTUAL_BYTES" -ne 2312237056 ]; then
+            echo "ERROR: system.sfs is $ACTUAL_BYTES bytes (expected 2312237056)" >&2
+            exit 1
+          fi
+          rm -f system.sfs.part*
+          echo "OK: system.sfs ready ($ACTUAL_BYTES bytes)"
+          ls -lh system.sfs
+
+      - name: Check Android 16 builder & patch SYSTEM_BYTES
+        run: |
+          if [ ! -f releases/android16/build.sh ]; then
+            echo "ERROR: releases/android16/build.sh not found in this repo." >&2
+            echo "Make sure the Android 16 source files are in 20091211mn/Ps4-android." >&2
+            exit 1
+          fi
+          META="release-1.0/image-metadata.h"
+          [ -f "$META" ] || META="releases/release-1.0/image-metadata.h"
+          if [ -f "$META" ]; then
+            sed -i -E 's/(SYSTEM_BYTES[[:space:]]*=?\s*)[0-9]+/\12312237056/' "$META"
+            grep -n "SYSTEM_BYTES" "$META"
+          fi
+          # ضع system.sfs في المسار الذي يطلبه build-package.py أو BUILD.md
+          mkdir -p releases/android16/assets
+          cp work/system.sfs releases/android16/assets/system.sfs
+          bash releases/android16/build.sh
+
+      - name: Split final PKG under 2 GiB & upload to release
+        run: |
+          PKG=$(ls -t *.pkg build/*.pkg dist/*.pkg releases/android16/*.pkg 2>/dev/null | head -1)
+          if [ -z "$PKG" ]; then
+            echo "ERROR: No .pkg file produced." >&2
+            exit 1
+          fi
+          mkdir -p out
+          split -b 1900M -d -a 2 "$PKG" "out/$(basename "$PKG").part"
+          (cd out && sha256sum *.part* > PKG_SHA256SUMS)
+          ls -lh out/
+          gh release create android16-build out/* \
+            -R 20091211mn/Ps4-android \
+            --title "PS4 Android 16 Build" \
+            --notes "Split PKG parts (join with cat *.part* > output.pkg)" || \
+          gh release upload android16-build out/* \
+            -R 20091211mn/Ps4-android --clobber
