@@ -37,27 +37,39 @@ jobs:
           echo "OK: system.sfs ready ($ACTUAL_BYTES bytes)"
           ls -lh system.sfs
 
-      - name: Check Android 16 builder & patch SYSTEM_BYTES
+      - name: Clone Android 16 v0.1 source & inspect builder
         run: |
+          git clone --depth 1 --branch v0.1 https://github.com/odiecay/android-tv-ps4.git src-atv16
+          cd src-atv16
+          echo "=== RELEASES DIR ==="
+          ls -la releases/ || true
+          echo "=== ANDROID16 DIR ==="
+          ls -la releases/android16/ || true
+          echo "=== BUILD.md ==="
+          cat releases/android16/BUILD.md || true
+          echo "=== build-package.py args ==="
+          grep -nE 'add_argument|system\.sfs|SYSTEM' releases/android16/scripts/build-package.py scripts/build-package.py 2>/dev/null || true
+
+      - name: Patch SYSTEM_BYTES & run build.sh
+        run: |
+          cd src-atv16
+          META=$(find . -name "image-metadata.h" | head -1)
+          if [ -n "$META" ]; then
+            echo "Patching $META"
+            sed -i -E 's/(SYSTEM_BYTES[[:space:]]*=?\s*)[0-9]+/\12312237056/' "$META"
+            grep -n "SYSTEM_BYTES" "$META" || true
+          fi
           if [ ! -f releases/android16/build.sh ]; then
-            echo "ERROR: releases/android16/build.sh not found in this repo." >&2
-            echo "Make sure the Android 16 source files are in 20091211mn/Ps4-android." >&2
+            echo "ERROR: releases/android16/build.sh not found in v0.1 tag." >&2
             exit 1
           fi
-          META="release-1.0/image-metadata.h"
-          [ -f "$META" ] || META="releases/release-1.0/image-metadata.h"
-          if [ -f "$META" ]; then
-            sed -i -E 's/(SYSTEM_BYTES[[:space:]]*=?\s*)[0-9]+/\12312237056/' "$META"
-            grep -n "SYSTEM_BYTES" "$META"
-          fi
-          # ضع system.sfs في المسار الذي يطلبه build-package.py أو BUILD.md
           mkdir -p releases/android16/assets
-          cp work/system.sfs releases/android16/assets/system.sfs
+          cp "$GITHUB_WORKSPACE/work/system.sfs" releases/android16/assets/system.sfs
           bash releases/android16/build.sh
 
       - name: Split final PKG under 2 GiB & upload to release
         run: |
-          PKG=$(ls -t *.pkg build/*.pkg dist/*.pkg releases/android16/*.pkg 2>/dev/null | head -1)
+          PKG=$(find src-atv16 -name "*.pkg" -type f -printf "%T@ %p\n" | sort -n | tail -1 | cut -d' ' -f2-)
           if [ -z "$PKG" ]; then
             echo "ERROR: No .pkg file produced." >&2
             exit 1
