@@ -22,10 +22,15 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
           df -h
 
-      - name: Install build dependencies
+      - name: Install build dependencies (with clang-18 & lld-18)
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y clang lld jq python3 python3-pil build-essential git curl
+          sudo apt-get install -y jq python3 python3-pil build-essential git curl wget lsb-release software-properties-common gnupg
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 18
+          sudo apt-get install -y clang-18 lld-18
+          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/lld-18 /usr/local/bin/lld
+          sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
           cd /tmp
           for U in http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2_amd64.deb; do
             curl -fsSL "$U" -o libssl1.1.deb && break
