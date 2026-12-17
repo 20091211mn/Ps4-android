@@ -19,6 +19,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Free disk space on runner
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
@@ -27,7 +32,8 @@ jobs:
       - name: Install build dependencies (with clang-18 & lld-18)
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y jq python3 python3-pil build-essential git curl wget lsb-release software-properties-common gnupg
+          sudo apt-get install -y jq build-essential git curl wget lsb-release software-properties-common gnupg
+          python3 -m pip install --upgrade pip pillow
           wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 18
           sudo apt-get install -y clang-18 lld-18
           sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
@@ -55,7 +61,7 @@ jobs:
           echo "OO_PS4_TOOLCHAIN=$(dirname "$LX")" >> "$GITHUB_ENV"
           chmod -R +x "$(dirname "$LX")/bin" || true
 
-      - name: Download & verify system.sfs + any extra v0.1 assets from release
+      - name: Download & verify system.sfs + v0.1 assets from release
         run: |
           mkdir -p work/assets
           cd work
@@ -69,7 +75,6 @@ jobs:
             exit 1
           fi
           rm -f system.sfs.part*
-          # تحميل باقي ملفات v0.1 إن وُجدت في release latest
           for F in initramfs.cpio.xz data-gib.txt mt7668-wifi.tar.gz libgallium-baseline.so vram.txt linux.elf bzImage bootargs.txt bundled-apps.sfs ndk-translation.tar.gz; do
             gh release download latest -R 20091211mn/Ps4-android -p "$F" -D assets/ 2>/dev/null || true
           done
@@ -99,24 +104,6 @@ jobs:
             grep -n "SYSTEM_BYTES" "$META" || true
           fi
           cp -r "$GITHUB_WORKSPACE/work/assets/." build/assets/
-          python3 -c "
-import pathlib
-for f in pathlib.Path('releases/android16/scripts').glob('*.py'):
-    t = f.read_text()
-    if 'hashlib.file_digest' in t:
-        shim = 'def _fd(s,a):\n import hashlib as _h\n h=_h.new(a)\n for c in iter(lambda:s.read(1<<20),b\"\"):h.update(c)\n return h\n'
-        f.write_text(shim + t.replace('hashlib.file_digest(', '_fd('))
-        print('Patched', f)
-"
-          python3 -c "
-import pathlib
-for f in pathlib.Path('releases/android16/scripts').glob('*.py'):
-    t = f.read_text()
-    if 'hashlib.file_digest' in t:
-        shim = 'def _fd(s,a):\n import hashlib as _h\n h=_h.new(a)\n for c in iter(lambda:s.read(1<<20),b\"\"):h.update(c)\n return h\n'
-        f.write_text(shim + t.replace('hashlib.file_digest(', '_fd('))
-        print('Patched', f)
-"
           bash releases/android16/build.sh \
             --sdk "$OO_PS4_TOOLCHAIN" \
             --template build/prepared/template \
