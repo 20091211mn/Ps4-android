@@ -108,6 +108,15 @@ for f in pathlib.Path('releases/android16/scripts').glob('*.py'):
         f.write_text(shim + t.replace('hashlib.file_digest(', '_fd('))
         print('Patched', f)
 "
+          python3 -c "
+import pathlib
+for f in pathlib.Path('releases/android16/scripts').glob('*.py'):
+    t = f.read_text()
+    if 'hashlib.file_digest' in t:
+        shim = 'def _fd(s,a):\n import hashlib as _h\n h=_h.new(a)\n for c in iter(lambda:s.read(1<<20),b\"\"):h.update(c)\n return h\n'
+        f.write_text(shim + t.replace('hashlib.file_digest(', '_fd('))
+        print('Patched', f)
+"
           bash releases/android16/build.sh \
             --sdk "$OO_PS4_TOOLCHAIN" \
             --template build/prepared/template \
